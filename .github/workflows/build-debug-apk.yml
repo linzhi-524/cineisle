@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build debug APK
@@ -21,7 +24,7 @@ jobs:
           java-version: 17
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -31,8 +34,46 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace
 
-      - name: Upload debug APK
+      - name: Prepare release APK
+        id: meta
+        shell: bash
+        run: |
+          VERSION="$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" android/app/build.gradle | head -n 1)"
+          if [ -z "$VERSION" ]; then
+            echo "Could not read versionName from android/app/build.gradle"
+            exit 1
+          fi
+          TAG="v$VERSION"
+          APK="$(find android/app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          if [ -z "$APK" ]; then
+            echo "Debug APK not found"
+            exit 1
+          fi
+          RELEASE_APK="CineIsle-$TAG-debug.apk"
+          cp "$APK" "$RELEASE_APK"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk=$RELEASE_APK" >> "$GITHUB_OUTPUT"
+
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: cineisle-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.meta.outputs.apk }}
+          retention-days: 90
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          APK: ${{ steps.meta.outputs.apk }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" \
+              --title "CineIsle $TAG" \
+              --notes "CineIsle Android debug APK v$VERSION. Built automatically from the main branch with the repository-stable signing key."
+          fi
